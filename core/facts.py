@@ -18,7 +18,8 @@ NAME_CANDIDATES = ("товар", "название", "наименование",
 SERVICE_COLUMNS = {"sku", "артикул", "id", "код", "штрихкод", "barcode",
                    "цена", "price", "остаток", "stock", "ссылка", "url",
                    "категория", "category", "ключевые_слова", "keywords",
-                   "seo_keywords", "seo_title", "seo_description", "буллеты"}
+                   "seo_keywords", "seo_title", "seo_description", "буллеты",
+                   "bullets", "длина_описания", "ключей", "норма_тз_150", "вердикт"}
 
 
 def detect_name_column(columns: list[str]) -> str | None:
