@@ -99,7 +99,8 @@ with st.sidebar:
     with c1:
         min_desc = st.number_input("Описание от", 40, 400, 120, 10)
         max_title = st.number_input("Заголовок до", 20, 120, 60, 5)
-        min_keys = st.number_input("Ключей минимум", 3, 12, 5, 1)
+        min_keys = st.number_input("Ключей минимум", 3, 12, 4, 1,
+                               help="Фразы теперь не перекрываются — их обычно 4–7 на карточку")
     with c2:
         max_desc = st.number_input("Описание до", 100, 600, 200, 10)
         min_bullets = st.number_input("Буллетов от", 2, 8, 3, 1)
