@@ -81,10 +81,13 @@ def parse_json(text: str) -> dict:
     clean = _clean_quotes(chunk)
     for candidate in (chunk, re.sub(r",\s*([}\]])", r"\1", chunk),
                       clean, re.sub(r",\s*([}\]])", r"\1", clean)):
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
+        for strict in (True, False):
+            # strict=False разрешает переводы строки внутри строки —
+            # GigaChat часто переносит текст описания без \n
+            try:
+                return json.loads(candidate, strict=strict)
+            except json.JSONDecodeError:
+                continue
     try:
         obj = ast.literal_eval(chunk)
         if isinstance(obj, dict):
