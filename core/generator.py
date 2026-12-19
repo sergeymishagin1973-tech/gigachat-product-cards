@@ -25,6 +25,7 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
             {"role": "user", "content": p}]
 
     last_err: Exception | None = None
+    last_raw = ""
     for attempt in range(attempts):
         raw = client.chat(
             msgs,
@@ -35,10 +36,15 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
             return prompt.normalize_answer(prompt.parse_json(raw))
         except ValueError as e:
             last_err = e
+            last_raw = raw or ""
             # показать модели её ответ и попросить переделать
             msgs = msgs + [
-                {"role": "assistant", "content": raw},
+                {"role": "assistant", "content": raw or "(пустой ответ)"},
                 {"role": "user", "content": REPAIR},
             ]
 
-    raise ValueError(f"модель не вернула JSON за {attempts} попытки: {last_err}")
+    snippet = " ".join(last_raw.split())[:140]
+    raise ValueError(
+        f"модель не вернула JSON за {attempts} попытки ({last_err}). "
+        f"Ответ модели: «{snippet}»"
+    )

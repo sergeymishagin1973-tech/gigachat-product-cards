@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 
@@ -57,21 +58,40 @@ def build_prompt(card: dict[str, list[str]], min_desc: int = 120, max_desc: int 
     )
 
 
+def _clean_quotes(s: str) -> str:
+    return (s.replace("«", '"').replace("»", '"')
+             .replace("“", '"').replace("”", '"').replace("„", '"')
+             .replace("’", "'"))
+
+
 def parse_json(text: str) -> dict:
-    """Достаёт JSON из ответа модели: снимает ```json, находит первую { … }."""
+    """Достаёт JSON из ответа модели: снимает ```json, находит первую { … }.
+
+    Терпит частые вольности: висячую запятую, «ёлочки» вместо кавычек,
+    одинарные кавычки (как в словаре Python). Если JSON всё же не разобран —
+    в тексте ошибки видно, что именно ответила модель.
+    """
     s = (text or "").strip()
     s = re.sub(r"^```(?:json)?\s*", "", s)
     s = re.sub(r"\s*```$", "", s)
     i, j = s.find("{"), s.rfind("}")
     if i == -1 or j == -1 or j < i:
-        raise ValueError("в ответе модели нет JSON")
+        raise ValueError("в ответе модели нет JSON: «" + s[:80].replace("\n", " ") + "»")
     chunk = s[i:j + 1]
+    clean = _clean_quotes(chunk)
+    for candidate in (chunk, re.sub(r",\s*([}\]])", r"\1", chunk),
+                      clean, re.sub(r",\s*([}\]])", r"\1", clean)):
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
     try:
-        return json.loads(chunk)
-    except json.JSONDecodeError:
-        # частая беда — висячая запятая перед закрывающей скобкой
-        chunk = re.sub(r",\s*([}\]])", r"\1", chunk)
-        return json.loads(chunk)
+        obj = ast.literal_eval(chunk)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    raise ValueError("в ответе модели битый JSON: «" + chunk[:80].replace("\n", " ") + "»")
 
 
 def normalize_answer(data: dict) -> dict:
