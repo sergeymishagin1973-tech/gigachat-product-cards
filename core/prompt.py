@@ -40,7 +40,7 @@ TEMPLATE = """\
 10. Буллеты: от {min_bullets} до {max_bullets} штук. Каждый — короткая характеристика
     из фактов, без оценки.
 11. Пиши на том же языке, что и факты.
-12. Не используй markdown, звёздочки, решётки и лапки-кавычки.
+12. Не используй markdown, звёздочки, решётки и кавычки-лапки. Внутри текста не должно быть двойных кавычек и переносов строки — весь ответ одной строкой JSON.
 13. Если фактов мало — опиши только их. Не отказывайся и не пиши пояснений:
     всегда возвращай JSON, даже если описание получится коротким.
 
@@ -64,37 +64,106 @@ def _clean_quotes(s: str) -> str:
              .replace("’", "'"))
 
 
+def _salvage_fields(text: str) -> dict:
+    """Достаёт title/description/bullets из битого или обрезанного JSON.
+
+    Модель иногда рвёт ответ (не закрыла скобку, поставила кавычку внутри текста).
+    Тогда поля вытаскиваем по ключам, не полагаясь на строгий разбор.
+    """
+    t = _clean_quotes(text)
+
+    def seg_after(key: str, stops: tuple[str, ...]) -> str:
+        i = t.find(f'"{key}"')
+        if i == -1:
+            i = t.find(key)
+        if i == -1:
+            return ""
+        j = t.find(":", i + len(key))
+        if j == -1:
+            return ""
+        stop = len(t)
+        for sk in stops:
+            for probe in (f'"{sk}"', sk):
+                k = t.find(probe, j + 1)
+                if k != -1:
+                    stop = min(stop, k)
+        seg = t[j + 1:stop].strip().rstrip(",").strip()
+        if seg.startswith("{"):
+            seg = seg[1:].strip()
+        if seg.startswith('"'):
+            seg = seg[1:]
+        seg = seg.rstrip(",").rstrip("}").strip()
+        if seg.endswith('"'):
+            seg = seg[:-1]
+        return seg.strip()
+
+    title = seg_after("title", ("description", "bullets"))
+    desc = seg_after("description", ("bullets",))
+
+    bullets: list[str] = []
+    bi = t.find('"bullets"')
+    if bi == -1:
+        bi = t.find("bullets")
+    if bi != -1:
+        rest = t[bi:]
+        b0 = rest.find("[")
+        if b0 != -1:
+            body = rest[b0 + 1:]
+            b1 = body.rfind("]")
+            if b1 != -1:
+                body = body[:b1]
+            for m in re.finditer(r'"([^"]+)"', body):
+                v = m.group(1).strip()
+                if v:
+                    bullets.append(v)
+
+    if not (title or desc):
+        return {}
+    out: dict = {"title": title, "description": desc}
+    if bullets:
+        out["bullets"] = bullets
+    return out
+
+
 def parse_json(text: str) -> dict:
     """Достаёт JSON из ответа модели: снимает ```json, находит первую { … }.
 
-    Терпит частые вольности: висячую запятую, «ёлочки» вместо кавычек,
-    одинарные кавычки (как в словаре Python). Если JSON всё же не разобран —
-    в тексте ошибки видно, что именно ответила модель.
+    Терпит вольности GigaChat: висячую запятую, «ёлочки», одинарные кавычки,
+    переводы строки внутри строк, лишний текст до и после JSON.
+    Если JSON всё же битый или обрезан — поля вытаскиваются по ключам.
     """
     s = (text or "").strip()
     s = re.sub(r"^```(?:json)?\s*", "", s)
     s = re.sub(r"\s*```$", "", s)
-    i, j = s.find("{"), s.rfind("}")
-    if i == -1 or j == -1 or j < i:
-        raise ValueError("в ответе модели нет JSON: «" + s[:80].replace("\n", " ") + "»")
-    chunk = s[i:j + 1]
-    clean = _clean_quotes(chunk)
-    for candidate in (chunk, re.sub(r",\s*([}\]])", r"\1", chunk),
-                      clean, re.sub(r",\s*([}\]])", r"\1", clean)):
-        for strict in (True, False):
-            # strict=False разрешает переводы строки внутри строки —
-            # GigaChat часто переносит текст описания без \n
-            try:
-                return json.loads(candidate, strict=strict)
-            except json.JSONDecodeError:
-                continue
-    try:
-        obj = ast.literal_eval(chunk)
-        if isinstance(obj, dict):
-            return obj
-    except Exception:
-        pass
-    raise ValueError("в ответе модели битый JSON: «" + chunk[:80].replace("\n", " ") + "»")
+
+    i = s.find("{")
+    if i != -1:
+        r = s.rfind("}")
+        chunk = s[i:r + 1] if r > i else s[i:]
+        clean = _clean_quotes(chunk)
+        variants = [chunk, re.sub(r",\s*([}\]])", r"\1", chunk),
+                    clean, re.sub(r",\s*([}\]])", r"\1", clean)]
+        for cand in variants:
+            for strict in (True, False):
+                try:
+                    obj, _ = json.JSONDecoder(strict=strict).raw_decode(cand)
+                    if isinstance(obj, dict):
+                        return obj
+                except json.JSONDecodeError:
+                    continue
+        try:
+            obj = ast.literal_eval(chunk)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+
+    salv = _salvage_fields(s)
+    if salv:
+        return salv
+
+    snippet = " ".join(s.split())[:200]
+    raise ValueError("в ответе модели нет JSON: «" + snippet + "»")
 
 
 def normalize_answer(data: dict) -> dict:

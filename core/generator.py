@@ -30,7 +30,7 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
         raw = client.chat(
             msgs,
             temperature=temperature if attempt == 0 else min(temperature, 0.2),
-            max_tokens=1200,
+            max_tokens=1600,
         )
         try:
             return prompt.normalize_answer(prompt.parse_json(raw))
@@ -43,7 +43,7 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
                 {"role": "user", "content": REPAIR},
             ]
 
-    snippet = " ".join(last_raw.split())[:140]
+    snippet = " ".join(last_raw.split())[:300]
     raise ValueError(
         f"модель не вернула JSON за {attempts} попытки ({last_err}). "
         f"Ответ модели: «{snippet}»"

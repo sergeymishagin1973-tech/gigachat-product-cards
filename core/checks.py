@@ -66,12 +66,14 @@ def eval_hits(text: str, fact_text: str) -> list[str]:
     facts = set(words_of(norm_text(fact_text)))
     fact_stems = {w[:4] for w in facts}
     fact_stems |= {w[:5] for w in facts}
+    fact_stems3 = {w[:3] for w in facts if len(w) >= 4}
     out = []
     for w in words_of(text):
         lw = norm_text(w)
         if lw in NEUTRAL or len(lw) < 4:
             continue
-        if lw.endswith(ADJ_END) and lw[:4] not in fact_stems:
+        if (lw.endswith(ADJ_END) and lw[:4] not in fact_stems
+                and lw[:3] not in fact_stems3):
             out.append(w)
     # словарные оценки — отдельно и точнее
     for w in words_of(text):
