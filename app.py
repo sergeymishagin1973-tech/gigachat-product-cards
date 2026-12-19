@@ -143,12 +143,19 @@ if use_demo:
     demo_df = pd.read_csv("data/demo_input.csv", dtype=str).fillna("")
     st.session_state["df"] = demo_df
     st.session_state["results"] = []
+    st.session_state["upload_sig"] = None
 elif upload is not None:
-    try:
-        st.session_state["df"] = read_table(upload).fillna("").astype(str)
-        st.session_state["results"] = []
-    except Exception as e:
-        st.error(f"Ошибка чтения файла: {e}")
+    # Streamlit держит загруженный файл в памяти на каждом перезапуске страницы.
+    # Поэтому таблицу и результат сбрасываем ТОЛЬКО когда файл новый,
+    # иначе выбор товара в «Карточках» обнулял бы все готовые карточки.
+    sig = getattr(upload, "file_id", None) or (upload.name, upload.size)
+    if st.session_state.get("upload_sig") != sig:
+        try:
+            st.session_state["df"] = read_table(upload).fillna("").astype(str)
+            st.session_state["results"] = []
+            st.session_state["upload_sig"] = sig
+        except Exception as e:
+            st.error(f"Ошибка чтения файла: {e}")
 
 df: pd.DataFrame | None = st.session_state["df"]
 
@@ -178,8 +185,16 @@ if df is not None and len(df.columns):
             default=guess_facts,
         )
         if not fact_cols:
-            st.warning("Колонки-факты не выбраны — все строки получат вердикт SKIP. "
-                       "Выбери колонки с характеристиками товара.")
+            looks_like_result = any(c.lower().strip() in ("seo_title", "seo_description",
+                                                          "seo_keywords", "вердикт", "bullets")
+                                    for c in cols)
+            if looks_like_result:
+                st.error("Это таблица-результат (в ней уже готовые тексты: seo_title, "
+                         "seo_description, вердикт…). Для генерации нужна ВХОДНАЯ таблица "
+                         "с характеристиками: товар, бренд, материал, цвет, размер, особенности.")
+            else:
+                st.warning("Колонки-факты не выбраны — все строки получат вердикт SKIP. "
+                           "Выбери колонки с характеристиками товара.")
 
     # прочее — колонки, которые не участвуют
     other = [c for c in cols if c not in [name_col] + fact_cols]
@@ -309,15 +324,16 @@ def generate_all():
                         max_title=int(max_title),
                         min_bullets=int(min_bullets), max_bullets=5,
                     )
-                except ValueError:
+                except ValueError as e:
                     # модель так и не дала JSON — строку не теряем:
                     # собираем карточку из фактов по шаблону и помечаем это
                     answer = prompt.normalize_answer(make_demo_answer(card))
                     used_template = True
+                    why = str(e)[:160]
 
             res = build_card_row(row, card, answer, fact_text)
             if used_template:
-                res["problems"] = ("модель не вернула JSON — собрано по шаблону; "
+                res["problems"] = (f"модель не вернула JSON — собрано по шаблону ({why}); "
                                    + res["problems"]).strip("; ")
                 res["verdict"] = "WARN" if res["verdict"] == "OK" else res["verdict"]
             out.append(res)
