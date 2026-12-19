@@ -26,6 +26,7 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
 
     last_err: Exception | None = None
     last_raw = ""
+    last_ans: dict | None = None
     for attempt in range(attempts):
         raw = client.chat(
             msgs,
@@ -33,7 +34,7 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
             max_tokens=1600,
         )
         try:
-            return prompt.normalize_answer(prompt.parse_json(raw))
+            ans = prompt.normalize_answer(prompt.parse_json(raw))
         except ValueError as e:
             last_err = e
             last_raw = raw or ""
@@ -42,9 +43,49 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
                 {"role": "assistant", "content": raw or "(пустой ответ)"},
                 {"role": "user", "content": REPAIR},
             ]
+            continue
+
+        # JSON получился, но длина полей вне рамок — просим переделать
+        fix = _fix_request(ans, min_desc, max_desc, max_title, min_bullets, max_bullets)
+        if not fix or attempt == attempts - 1:
+            return ans
+        last_ans = ans
+        msgs = msgs + [
+            {"role": "assistant", "content": raw or "(пустой ответ)"},
+            {"role": "user", "content": fix},
+        ]
+
+    if last_ans is not None:
+        return last_ans
 
     snippet = " ".join(last_raw.split())[:300]
     raise ValueError(
         f"модель не вернула JSON за {attempts} попытки ({last_err}). "
         f"Ответ модели: «{snippet}»"
     )
+
+
+def _fix_request(ans: dict, min_desc: int, max_desc: int, max_title: int,
+                 min_bullets: int, max_bullets: int) -> str:
+    """Замечание модели, если длина полей вышла за рамки. Пустая строка — всё хорошо."""
+    asks = []
+    n = len(ans.get("description") or "")
+    if n < min_desc:
+        asks.append(f"описание {n} знаков, а нужно от {min_desc} до {max_desc} — "
+                    "расширь описание: перечисли в нём все факты из списка, "
+                    "которые ещё не упомянуты, новых слов не добавляй")
+    elif n > max_desc:
+        asks.append(f"описание {n} знаков, а нужно от {min_desc} до {max_desc} — сократи")
+    t = len(ans.get("title") or "")
+    if t > max_title:
+        asks.append(f"заголовок {t} знаков, а нужно до {max_title} — сократи")
+    nb = len(ans.get("bullets") or [])
+    if nb < min_bullets:
+        asks.append(f"буллетов {nb}, а нужно от {min_bullets} до {max_bullets}")
+    elif nb > max_bullets:
+        asks.append(f"буллетов {nb}, а нужно от {min_bullets} до {max_bullets}")
+    if not asks:
+        return ""
+    return ("Поправь ответ: " + "; ".join(asks) +
+            '. Верни только JSON в том же формате: '
+            '{"title": "...", "description": "...", "bullets": ["...", "..."]}')

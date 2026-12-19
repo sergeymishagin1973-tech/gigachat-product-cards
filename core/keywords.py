@@ -85,12 +85,26 @@ def _content_stems(words: list[str]) -> set[str]:
             if len(_norm(w)) > 2 and _norm(w) not in STOP}
 
 
-def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
-    """Ключевые фразы: n-граммы 2..max_n слов, дословно из текста.
+def _clause_ranges(seg: str, toks) -> list[tuple[int, int]]:
+    """Границы частей предложения: куски между запятыми / точкой с запятой."""
+    ranges, start = [], 0
+    for k in range(len(toks) - 1):
+        gap = seg[toks[k][2]: toks[k + 1][1]]
+        if "," in gap or ";" in gap:
+            ranges.append((start, k + 1))
+            start = k + 1
+    ranges.append((start, len(toks)))
+    return ranges
 
-    Фразы не перекрывают друг друга по месту в тексте и не повторяют
-    друг друга по основам слов — иначе ключи выглядели бы как
-    обрывки одного предложения, наложенные один на другой.
+
+def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
+    """Ключевые фразы — цельные куски текста: предложение или часть до запятой.
+
+    Фраза не начинается и не заканчивается посреди предложения: её границы
+    совпадают с границей предложения или с запятой. Поэтому обрывки вроде
+    «дно обеспечивает равномерное нагревание» или «стали включает 8 предметов»
+    в ключи не попадают.
+    Фразы не перекрываются и не повторяют друг друга по основам слов.
     """
     if not text:
         return []
@@ -103,41 +117,51 @@ def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
         if len(toks) < 2:
             continue
 
-        for n in range(2, max_n + 1):
-            for i in range(0, len(toks) - n + 1):
-                # между словами — только пробел, двоеточие или тире
-                # («Материал: нержавеющая сталь»), но не запятая и не конец предложения
-                gap_ok = all(
-                    seg[toks[i + k][2]:toks[i + k + 1][1]].strip() in ("", ":", "-", "—", "–")
-                    for k in range(n - 1)
-                )
-                if not gap_ok:
-                    continue
+        for cs, ce in _clause_ranges(seg, toks):
+            n = ce - cs
+            if n < 2:
+                continue
 
-                words = [toks[i + k][0] for k in range(n)]
-                if not _ok_phrase(words):
-                    continue
-                if len(_content_stems(words)) < 2:
-                    continue
-                # фраза не должна обрываться на прилагательном или на числе
-                # («...индукционной», «...составляет 2,5»)
-                if _norm(words[-1]).endswith(OBLIQUE_END):
-                    continue
-                if words[-1][:1].isdigit() and i + n < len(toks):
-                    continue
+            words = [toks[cs + k][0] for k in range(n)]
+            if not _ok_phrase(words):
+                continue
+            if len(_content_stems(words)) < 2:
+                continue
+            # не кончаем фразу на прилагательном в косвенном падеже
+            if _norm(words[-1]).endswith(OBLIQUE_END):
+                continue
+            # и не начинаем с числа-размера: «2 см для удобной выпечки»
+            if words[0][:1].isdigit() and n > 2:
+                continue
 
-                phrase = text[off + toks[i][1]: off + toks[i + n - 1][2]]
-                if len(phrase) < 8 or len(phrase) > 50:
-                    continue
+            phrase = text[off + toks[cs][1]: off + toks[ce - 1][2]]
 
+            if 8 <= len(phrase) <= 60:
                 key = _norm(phrase)
-                # длиннее фраза — выше балл (но не бесконечно), плюс вес за слова
                 score = n * 5 + min(len(phrase), 45) * 0.9
-                # фраза с предлогом в начале читается естественнее
                 if _norm(words[0]) in PREP:
-                    score += 2
+                    score -= 3
                 if key not in cands or score > cands[key][0]:
-                    cands[key] = (score, n, phrase, si, i, i + n)
+                    cands[key] = (score, n, phrase, si, cs, ce)
+
+            elif len(phrase) > 60:
+                # длинная часть не влезла в 60 знаков — берём её концовку
+                # с предлога до конца части: «с антипригарным покрытием и 12 ячейками…»
+                for k in range(cs + 1, ce - 1):
+                    if _norm(toks[k][0]) not in PREP:
+                        continue
+                    tail = [toks[k + j][0] for j in range(ce - k)]
+                    if len(_content_stems(tail)) < 2:
+                        continue
+                    if _norm(tail[-1]).endswith(OBLIQUE_END):
+                        continue
+                    tphrase = text[off + toks[k][1]: off + toks[ce - 1][2]]
+                    if len(tphrase) > 60 or len(tphrase) < 12:
+                        continue
+                    tkey = _norm(tphrase)
+                    tscore = len(tail) * 5 + min(len(tphrase), 45) * 0.9 - 10
+                    if tkey not in cands or tscore > cands[tkey][0]:
+                        cands[tkey] = (tscore, len(tail), tphrase, si, k, ce)
 
     ranked = sorted(cands.values(), key=lambda x: -x[0])
 
@@ -147,7 +171,7 @@ def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
     name_stems = _content_stems(_tokens(first_seg) and
                                 [t[0] for t in _tokens(first_seg)] or [])
 
-    chosen: list[str] = []
+    chosen: list[tuple[float, str]] = []
     chosen_spans: dict[int, list[tuple[int, int]]] = {}
     used_stems: set[str] = set()
     for score, n, phrase, si, a, b in ranked:
@@ -155,15 +179,19 @@ def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
         if any(a < cb and ca < b for ca, cb in spans):
             continue
         stems = _content_stems(phrase.split()) - name_stems
-        if stems and len(stems & used_stems) / len(stems) >= 0.5:
+        if stems and len(stems & used_stems) / len(stems) > 0.5:
             continue
         spans.append((a, b))
         used_stems |= stems
-        chosen.append(phrase)
+        chosen.append((score, phrase))
         if len(chosen) >= limit:
             break
 
-    return chosen
+    # фразы, начинающиеся с предлога («для приготовления на индукционной плите»),
+    # читаются как обрывок — ставим их в конец списка, а первыми — целые
+    # именные фразы с заглавной буквы («Съёмная ручка для удобства использования»)
+    chosen.sort(key=lambda x: (_norm(x[1].split()[0]) in PREP, -x[0]))
+    return [phrase for _, phrase in chosen]
 
 
 def verbatim(phrase: str, text: str) -> bool:

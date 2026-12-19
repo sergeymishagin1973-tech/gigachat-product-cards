@@ -33,6 +33,11 @@ EVAL_WORDS = {
 # прилагательные, которых может не быть в фактах: окончания для проверки
 ADJ_END = ("ый", "ий", "ая", "яя", "ые", "ых", "ым", "ими", "ую", "ого", "ому", "ой", "ей")
 
+# основа прилагательного («удобн-», «прочн-», «натуральн-»): без неё не отличить
+# прилагательное от существительного в косвенном падеже («конструкцией», «содержимого»)
+ADJ_STEM_END = ("н", "ск", "ов", "ев", "ив", "чив", "лив", "ист", "ат", "ят",
+                "енн", "онн", "оват", "еват", "л")
+
 # слова-связки: не прилагательные, хотя и похожи на них
 NEUTRAL = {
     "изделие", "изделия", "изделию", "изделием", "изделии",
@@ -61,6 +66,14 @@ def find_blacklist(text: str, blacklist: list[str] | None = None) -> list[str]:
     return sorted({b for b in bl if b in low})
 
 
+def _is_adj_form(w: str) -> bool:
+    """Слово похоже на прилагательное: окончание из ADJ_END и основа на -н/-ск/-ов…"""
+    for end in ADJ_END:
+        if w.endswith(end) and len(w) > len(end) + 1:
+            return w[:-len(end)].endswith(ADJ_STEM_END)
+    return False
+
+
 def eval_hits(text: str, fact_text: str) -> list[str]:
     """Оценочные прилагательные, которых нет в фактах (по основе из 4 букв)."""
     facts = set(words_of(norm_text(fact_text)))
@@ -72,7 +85,7 @@ def eval_hits(text: str, fact_text: str) -> list[str]:
         lw = norm_text(w)
         if lw in NEUTRAL or len(lw) < 4:
             continue
-        if (lw.endswith(ADJ_END) and lw[:4] not in fact_stems
+        if (_is_adj_form(lw) and lw[:4] not in fact_stems
                 and lw[:3] not in fact_stems3):
             out.append(w)
     # словарные оценки — отдельно и точнее
