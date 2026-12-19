@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# Секреты — НИКОГДА не коммитить
+.streamlit/secrets.toml
+.env
+*.pem.key
+
+# Результаты и логи
+*.log
+seo_cards.csv
+seo_cards.xlsx

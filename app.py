@@ -17,6 +17,8 @@ import streamlit as st
 
 from core import checks, facts, keywords, prompt
 from core.gigachat_client import FALLBACK_MODELS, GigaChatClient, GigaChatError
+from core.generator import ask_model
+from core.reader import read_table
 
 st.set_page_config(
     page_title="ИИ-агент: описания товаров",
@@ -137,21 +139,6 @@ with demo_col:
     use_demo = st.button("Демо-таблица", use_container_width=True)
 
 
-def read_table(file) -> pd.DataFrame:
-    name = getattr(file, "name", "file.csv").lower()
-    if name.endswith((".xlsx", ".xls")):
-        return pd.read_excel(file)
-    raw = file.getvalue() if hasattr(file, "getvalue") else file.read()
-    for enc in ("utf-8-sig", "utf-8", "cp1251"):
-        try:
-            text = raw.decode(enc)
-            sep = ";" if text.count(";") > text.count(",") else ","
-            return pd.read_csv(io.StringIO(text), sep=sep, dtype=str)
-        except (UnicodeDecodeError, Exception):
-            continue
-    raise ValueError("Не удалось прочитать CSV: проверь кодировку")
-
-
 if use_demo:
     demo_df = pd.read_csv("data/demo_input.csv", dtype=str).fillna("")
     st.session_state["df"] = demo_df
@@ -190,6 +177,9 @@ if df is not None and len(df.columns):
             [c for c in cols if c != name_col],
             default=guess_facts,
         )
+        if not fact_cols:
+            st.warning("Колонки-факты не выбраны — все строки получат вердикт SKIP. "
+                       "Выбери колонки с характеристиками товара.")
 
     # прочее — колонки, которые не участвуют
     other = [c for c in cols if c not in [name_col] + fact_cols]
@@ -310,15 +300,13 @@ def generate_all():
             if demo_mode:
                 answer = prompt.normalize_answer(make_demo_answer(card))
             else:
-                p = prompt.build_prompt(card, int(min_desc), int(max_desc),
-                                        int(max_title), int(min_bullets), 5)
-                raw = client.chat(
-                    [{"role": "system", "content": prompt.SYSTEM},
-                     {"role": "user", "content": p}],
+                answer = ask_model(
+                    client, card,
                     temperature=temperature,
-                    max_tokens=1200,
+                    min_desc=int(min_desc), max_desc=int(max_desc),
+                    max_title=int(max_title),
+                    min_bullets=int(min_bullets), max_bullets=5,
                 )
-                answer = prompt.normalize_answer(prompt.parse_json(raw))
 
             res = build_card_row(row, card, answer, fact_text)
             out.append(res)
