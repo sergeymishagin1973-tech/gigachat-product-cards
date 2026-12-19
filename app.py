@@ -297,18 +297,29 @@ def generate_all():
             continue
 
         try:
+            used_template = False
             if demo_mode:
                 answer = prompt.normalize_answer(make_demo_answer(card))
             else:
-                answer = ask_model(
-                    client, card,
-                    temperature=temperature,
-                    min_desc=int(min_desc), max_desc=int(max_desc),
-                    max_title=int(max_title),
-                    min_bullets=int(min_bullets), max_bullets=5,
-                )
+                try:
+                    answer = ask_model(
+                        client, card,
+                        temperature=temperature,
+                        min_desc=int(min_desc), max_desc=int(max_desc),
+                        max_title=int(max_title),
+                        min_bullets=int(min_bullets), max_bullets=5,
+                    )
+                except ValueError:
+                    # модель так и не дала JSON — строку не теряем:
+                    # собираем карточку из фактов по шаблону и помечаем это
+                    answer = prompt.normalize_answer(make_demo_answer(card))
+                    used_template = True
 
             res = build_card_row(row, card, answer, fact_text)
+            if used_template:
+                res["problems"] = ("модель не вернула JSON — собрано по шаблону; "
+                                   + res["problems"]).strip("; ")
+                res["verdict"] = "WARN" if res["verdict"] == "OK" else res["verdict"]
             out.append(res)
 
         except GigaChatError as e:
@@ -361,6 +372,8 @@ if res:
     if errs:
         st.warning(f"Не собрались: {', '.join(r['sku'] or r['товар'] for r in errs)}. "
                    "Нажми генерацию ещё раз — уже готовые перезапишутся.")
+        st.caption("Что ответил сервис: " + " | ".join(
+            f"{r['sku'] or r['товар']}: {r['error'][:160]}" for r in errs))
 
     tabs = st.tabs(["Карточки", "Таблица", "Скачать"])
 
