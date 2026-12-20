@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from . import prompt
+from . import checks, prompt
 
 REPAIR = (
     "Ответ не распознан. Верни ТОЛЬКО JSON без пояснений, без markdown и без "
@@ -65,15 +65,21 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
     )
 
 
+def _answer_text(ans: dict) -> str:
+    return " ".join([ans.get("title") or "", ans.get("description") or ""]
+                    + list(ans.get("bullets") or []))
+
+
 def _fix_request(ans: dict, min_desc: int, max_desc: int, max_title: int,
                  min_bullets: int, max_bullets: int) -> str:
-    """Замечание модели, если длина полей вышла за рамки. Пустая строка — всё хорошо."""
+    """Замечание модели, если ответ нарушает правила. Пустая строка — всё хорошо."""
     asks = []
     n = len(ans.get("description") or "")
     if n < min_desc:
-        asks.append(f"описание {n} знаков, а нужно от {min_desc} до {max_desc} — "
-                    "расширь описание: перечисли в нём все факты из списка, "
-                    "которые ещё не упомянуты, новых слов не добавляй")
+        asks.append(f"описание {n} знаков, а нужно от {min_desc} до {max_desc} — расширь описание: "
+                    "опиши те же факты подробнее и отдельными предложениями "
+                    "(«Материал — сталь», «Цвет — чёрный», «Размер — 13 см»), "
+                    "новых фактов и оценок не добавляй")
     elif n > max_desc:
         asks.append(f"описание {n} знаков, а нужно от {min_desc} до {max_desc} — сократи")
     t = len(ans.get("title") or "")
@@ -84,6 +90,10 @@ def _fix_request(ans: dict, min_desc: int, max_desc: int, max_title: int,
         asks.append(f"буллетов {nb}, а нужно от {min_bullets} до {max_bullets}")
     elif nb > max_bullets:
         asks.append(f"буллетов {nb}, а нужно от {min_bullets} до {max_bullets}")
+    bl = checks.find_blacklist(_answer_text(ans))
+    if bl:
+        asks.append("убери рекламные и оценочные слова: " + ", ".join(bl)
+                    + " — замени их нейтральным описанием фактов")
     if not asks:
         return ""
     return ("Поправь ответ: " + "; ".join(asks) +
