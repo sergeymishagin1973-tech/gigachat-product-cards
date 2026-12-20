@@ -93,21 +93,51 @@ def _clause_ranges(seg: str, toks) -> list[tuple[int, int]]:
     ranges, start = [], 0
     for k in range(len(toks) - 1):
         gap = seg[toks[k][2]: toks[k + 1][1]]
-        if "," in gap or ";" in gap:
+        if any(c in gap for c in ",;:"):
             ranges.append((start, k + 1))
             start = k + 1
     ranges.append((start, len(toks)))
     return ranges
 
 
+PHRASE_MAX = 70
+
+# союзы, перед которыми фразу можно закончить: «...с бортиком 2 см» | «и антипригарным покрытием»
+CONJ = {"и", "а", "но", "или", "либо", "да"}
+
+# короткие причастия и глаголы-сказуемые: перед предлогом после них фразу не режем
+# («Противень ... предназначен» | «для выпечки» — обрывок)
+PRED_END = ("ен", "ан", "ян", "ена", "ана", "яна", "ено", "ано", "ены", "аны",
+            "ит", "ет", "ут", "ют", "ат", "ят", "ил", "ила", "ило", "или",
+            "ется", "ются", "ится", "атся", "ешь", "ится", "ятся")
+
+
+def _cut_ok(toks, n: int, first_end: int) -> bool:
+    """Можно ли закончить фразу на n-м слове.
+
+    Конец части предложения (запятая) — можно всегда. Середину — только перед
+    союзом или предлогом: тогда слева остаётся цельная часть («Чайник из стали»,
+    «...с бортиком высотой 2 см»), а не половина словосочетания. Сразу после
+    сказуемого перед предлогом резать нельзя: «...предназначен» | «для выпечки».
+    """
+    if n >= first_end:
+        return True
+    # после сказуемого фразу не режем: «...предназначена» | «для выпечки»,
+    # «...обеспечивает» | «и равномерный нагрев»
+    if _norm(toks[n - 1][0]).endswith(PRED_END):
+        return False
+    return _norm(toks[n][0]) in CONJ or _norm(toks[n][0]) in PREP
+
+
 def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
     """Ключевые фразы — только цельные куски текста, которые читаются отдельно.
 
     Берутся:
-      - целое предложение (если влезает в 60 знаков);
+      - целое предложение (если влезает в PHRASE_MAX знаков);
       - первая часть предложения — до первой запятой;
-      - если первая часть длиннее 60 знаков — её начало, обрезанное
-        по границе слова так, чтобы фраза кончалась на целом слове.
+      - её начало, если часть длинная, но обрезка — только на безопасном месте:
+        перед союзом или предлогом, а не посреди словосочетания
+        («до 6» | «часов», «высотой 2» | «см», «для сбора» | «сока» — нельзя).
     Хвосты после запятой («которая сохраняет тепло…», «предотвращающему
     прилипание», «изготовленных из стали») не берутся: без начала предложения
     они читаются как обрывки.
@@ -128,13 +158,13 @@ def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
         first_end = len(toks)
         for k in range(len(toks) - 1):
             gap = seg[toks[k][2]: toks[k + 1][1]]
-            if "," in gap or ";" in gap:
+            if any(c in gap for c in ",;:"):
                 first_end = k + 1
                 break
 
         # 1) целое предложение
         sentence = text[off + toks[0][1]: off + toks[-1][2]]
-        if 10 <= len(sentence) <= 60:
+        if 10 <= len(sentence) <= PHRASE_MAX:
             words = [t[0] for t in toks]
             if (_ok_phrase(words) and len(_content_stems(words)) >= 2
                     and not _norm(words[-1]).endswith(OBLIQUE_END)):
@@ -145,7 +175,7 @@ def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
                 if key not in cands or score > cands[key][0]:
                     cands[key] = (score, len(words), sentence, si, 0, len(toks))
 
-        # 2) первая часть (до запятой) и её начала, если часть длинная
+        # 2) первая часть (до запятой) и её начала — только на безопасном срезе
         for n in range(2, first_end + 1):
             words = [toks[k][0] for k in range(n)]
             if not _ok_phrase(words):
@@ -156,19 +186,13 @@ def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
                 continue
             if words[0][:1].isdigit() and n > 2:
                 continue
-            # обрезок не должен кончаться на «висящем» слове: если дальше
-            # идёт союз/предлог — фраза читается как половина списка
-            # («...лезвием из стали AUS-8 и рукоятью» | «из микарты»)
-            if n < len(toks):
-                nxt = _norm(toks[n][0])
-                if nxt in PREP or nxt in ("и", "а", "но", "или", "либо"):
-                    continue
-                # и не должна обрываться на прилагательном посреди фразы
-                # («Особенности: металлическое» | «ситечко»)
-                if _norm(words[-1]).endswith(ADJ_END):
-                    continue
+            # обрывок не кончаем на числе: «до 6» | «часов», «высотой 2» | «см»
+            if words[-1][:1].isdigit():
+                continue
+            if not _cut_ok(toks, n, first_end):
+                continue
             phrase = text[off + toks[0][1]: off + toks[n - 1][2]]
-            if not (10 <= len(phrase) <= 60):
+            if not (10 <= len(phrase) <= PHRASE_MAX):
                 continue
             key = _norm(phrase)
             score = n * 5 + min(len(phrase), 45) * 0.9
@@ -187,13 +211,18 @@ def mk(text: str, limit: int = 5, max_n: int = 5) -> list[str]:
 
     chosen: list[tuple[float, str]] = []
     chosen_spans: dict[int, list[tuple[int, int]]] = {}
+    blocked_spans: dict[int, list[tuple[int, int]]] = {}
     used_stems: set[str] = set()
     for score, n, phrase, si, a, b in ranked:
         spans = chosen_spans.setdefault(si, [])
         if any(a < cb and ca < b for ca, cb in spans):
             continue
+        # обрывок уже отброшенной фразы не берём: «Держит тепло» из «Держит тепло до 6 часов»
+        if any(a >= ca and b <= cb for ca, cb in blocked_spans.setdefault(si, [])):
+            continue
         stems = _content_stems(phrase.split()) - name_stems
         if stems and len(stems & used_stems) / len(stems) > 0.5:
+            blocked_spans[si].append((a, b))
             continue
         spans.append((a, b))
         used_stems |= stems

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from . import checks, prompt
+from . import checks, facts, prompt
 
 REPAIR = (
     "Ответ не распознан. Верни ТОЛЬКО JSON без пояснений, без markdown и без "
@@ -21,6 +21,7 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
               attempts: int = 3) -> dict:
     """Запрос к модели. Возвращает нормализованный ответ {title, description, bullets}."""
     p = prompt.build_prompt(card, min_desc, max_desc, max_title, min_bullets, max_bullets)
+    fact_text = facts.card_to_text(card)
     msgs = [{"role": "system", "content": prompt.SYSTEM},
             {"role": "user", "content": p}]
 
@@ -46,7 +47,8 @@ def ask_model(client, card: dict, *, temperature: float = 0.4,
             continue
 
         # JSON получился, но длина полей вне рамок — просим переделать
-        fix = _fix_request(ans, min_desc, max_desc, max_title, min_bullets, max_bullets)
+        fix = _fix_request(ans, min_desc, max_desc, max_title, min_bullets, max_bullets,
+                           fact_text)
         if not fix or attempt == attempts - 1:
             return ans
         last_ans = ans
@@ -71,7 +73,7 @@ def _answer_text(ans: dict) -> str:
 
 
 def _fix_request(ans: dict, min_desc: int, max_desc: int, max_title: int,
-                 min_bullets: int, max_bullets: int) -> str:
+                 min_bullets: int, max_bullets: int, fact_text: str = "") -> str:
     """Замечание модели, если ответ нарушает правила. Пустая строка — всё хорошо."""
     asks = []
     n = len(ans.get("description") or "")
@@ -90,10 +92,20 @@ def _fix_request(ans: dict, min_desc: int, max_desc: int, max_title: int,
         asks.append(f"буллетов {nb}, а нужно от {min_bullets} до {max_bullets}")
     elif nb > max_bullets:
         asks.append(f"буллетов {nb}, а нужно от {min_bullets} до {max_bullets}")
-    bl = checks.find_blacklist(_answer_text(ans))
+    text = _answer_text(ans)
+    bl = checks.find_blacklist(text)
     if bl:
         asks.append("убери рекламные и оценочные слова: " + ", ".join(bl)
                     + " — замени их нейтральным описанием фактов")
+    if fact_text:
+        ev = checks.eval_hits(text, fact_text)
+        if ev:
+            asks.append("убери оценочные слова, которых нет в фактах: " + ", ".join(ev)
+                        + " — замени тем же фактом без оценки")
+        nums = checks.number_violations(text, fact_text)
+        if nums:
+            asks.append("чисел " + ", ".join(nums) + " нет в фактах — убери их, "
+                        "используй только числа из списка фактов")
     if not asks:
         return ""
     return ("Поправь ответ: " + "; ".join(asks) +
